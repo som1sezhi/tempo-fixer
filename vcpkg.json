@@ -1,0 +1,15 @@
+{
+  "dependencies": [
+    "opengl",
+    "glad",
+    "sdl3",
+    {
+      "name": "imgui",
+      "features": [
+        "sdl3-binding",
+        "opengl3-binding",
+        "docking-experimental"
+      ]
+    }
+  ]
+}
