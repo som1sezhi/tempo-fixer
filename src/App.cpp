@@ -1,0 +1,156 @@
+#include "App.h"
+
+#include "imgui.h"
+#include <SDL3/SDL.h>
+#include <SDL3_mixer/SDL_mixer.h>
+
+#include <mutex>
+#include <optional>
+#include <string>
+
+#include "Logging.h"
+#include "AudioClip.h"
+
+struct OpenFileRequest {
+    std::mutex mutex;
+    std::optional<std::string> path;
+};
+
+static OpenFileRequest openFileRequest;
+
+static void SDLCALL OpenFileCallback(void* userdata,
+                                     const char* const* filelist, int filter) {
+    if (!filelist) {
+        LogSDLError("OpenFileCallback");
+        return;
+    }
+
+    if (filelist[0] != nullptr) {
+        std::lock_guard<std::mutex> lock(openFileRequest.mutex);
+        openFileRequest.path = filelist[0];
+    }
+    // else: no file selected, ignore
+}
+
+App::App(SDL_Window* window) : window(window) {}
+
+App::~App() {}
+
+void App::OnFrame() {
+    ImGuiIO& io = ImGui::GetIO();
+
+    // if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
+    // {
+    //     SDL_Delay(10);
+    //     return;
+    // }
+
+    {
+        std::lock_guard<std::mutex> lock(openFileRequest.mutex);
+        if (openFileRequest.path.has_value()) {
+            OpenFile(openFileRequest.path.value());
+            openFileRequest.path = std::nullopt;
+        }
+    }
+
+    // Start the Dear ImGui frame
+
+    ImGui::NewFrame();
+    ImGui::DockSpaceOverViewport();
+
+    if (ImGui::BeginMainMenuBar()) {
+        if (ImGui::BeginMenu("File")) {
+            if (ImGui::MenuItem("Open...")) {
+                static const SDL_DialogFileFilter filters[] = {
+                    {"Audio files", "wav;ogg;mp3;flac;opus"},
+                    {"All files", "*"}};
+                SDL_ShowOpenFileDialog(OpenFileCallback, nullptr, window,
+                                       filters, SDL_arraysize(filters), nullptr,
+                                       false);
+            }
+            if (ImGui::MenuItem("Quit")) {
+                SDL_Event event;
+                event.type = SDL_EVENT_QUIT;
+                SDL_PushEvent(&event);
+            }
+            ImGui::EndMenu();
+        }
+        ImGui::EndMainMenuBar();
+    }
+
+    {
+        ImGui::Begin("Audio Clip Info");
+        if (audioClip) {
+            ImGui::Text("File: %s", audioClip->filePath.c_str());
+            ImGui::Text("Sample Rate: %d Hz", audioClip->sampleRate);
+            ImGui::Text("Channels: %d", audioClip->channels);
+            ImGui::Text("Sample Count: %zu", audioClip->GetSampleCount());
+            ImGui::Text("Duration: %.2f seconds",
+                        audioClip->GetDurationSeconds());
+        } else {
+            ImGui::Text("No audio clip loaded.");
+        }
+        ImGui::End();
+    }
+
+    // 1. Show the big demo window (Most of the sample code is in
+    // ImGui::ShowDemoWindow()! You can browse its code to learn more about Dear
+    // ImGui!).
+    if (showDemoWindow) ImGui::ShowDemoWindow(&showDemoWindow);
+
+    // 2. Show a simple window that we create ourselves. We use a Begin/End pair
+    // to create a named window.
+    {
+        static float f = 0.0f;
+        static int counter = 0;
+
+        ImGui::Begin("Hello, world!");  // Create a window called "Hello,
+                                        // world!" and append into it.
+
+        ImGui::Text("This is some useful text.");  // Display some text (you can
+                                                   // use format strings too)
+        ImGui::Checkbox(
+            "Demo Window",
+            &showDemoWindow);  // Edit bools storing our window open/close state
+        ImGui::Checkbox("Another Window", &showAnotherWindow);
+
+        ImGui::SliderFloat(
+            "float", &f, 0.0f,
+            1.0f);  // Edit 1 float using a slider from 0.0f to 1.0f
+        ImGui::ColorEdit3(
+            "clear color",
+            (float*)&clearColor);  // Edit 3 floats representing a color
+
+        if (ImGui::Button(
+                "Button"))  // Buttons return true when clicked (most
+                            // widgets return true when edited/activated)
+            counter++;
+        ImGui::SameLine();
+        ImGui::Text("counter = %d", counter);
+
+        ImGui::Text("Application average %.3f ms/frame (%.1f FPS)",
+                    1000.0f / io.Framerate, io.Framerate);
+        ImGui::End();
+    }
+
+    // 3. Show another simple window.
+    if (showAnotherWindow) {
+        ImGui::Begin(
+            "Another Window",
+            &showAnotherWindow);  // Pass a pointer to our bool variable
+                                  // (the window will have a closing button
+                                  // that will clear the bool when clicked)
+        ImGui::Text("Hello from another window!");
+        if (ImGui::Button("Close Me")) showAnotherWindow = false;
+        ImGui::End();
+    }
+
+    ImGui::Render();
+}
+
+void App::OpenFile(const std::string& path) {
+    auto clip = LoadAudioClipFromFile(path, std::stop_token());
+    if (clip) {
+        audioClip = std::move(clip);
+    }
+}

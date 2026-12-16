@@ -10,6 +10,17 @@
         "opengl3-binding",
         "docking-experimental"
       ]
-    }
+    },
+    {
+      "name": "sdl3-mixer",
+      "features": [
+        "libflac",
+        "libvorbis",
+        "mpg123",
+        "opusfile",
+        "wavpack"
+      ]
+    },
+    "fftw3"
   ]
 }
