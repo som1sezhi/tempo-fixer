@@ -5,6 +5,8 @@
 #include <memory>
 #include <stop_token>
 
+#include "Utils.h"
+
 struct AudioClip {
     int sampleRate = 0;
     int channels = 0;
@@ -22,5 +24,12 @@ struct AudioClip {
     }
 };
 
-std::unique_ptr<AudioClip> LoadAudioClipFromFile(const std::string& filePath,
-                                                 std::stop_token cancelToken);
+struct AudioLoadResult {
+    bool success = false;
+    std::unique_ptr<AudioClip> clip;
+    std::string error;
+};
+
+AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
+                                      std::stop_token stopToken,
+                                      ProgressTracker& progress);

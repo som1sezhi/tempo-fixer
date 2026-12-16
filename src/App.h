@@ -3,8 +3,14 @@
 #include "imgui.h"
 #include <SDL3/SDL.h>
 #include <memory>
+#include <thread>
+#include <mutex>
+#include <optional>
 
 #include "AudioClip.h"
+#include "Utils.h"
+
+enum class AudioLoadState { Idle, Loading, Ready, Failed };
 
 class App {
    public:
@@ -21,6 +27,14 @@ class App {
     bool showDemoWindow = true;
     bool showAnotherWindow = false;
     ImVec4 clearColor = ImVec4(0.45f, 0.55f, 1.00f, 1.00f);
+
+    AudioLoadState audioLoadState = AudioLoadState::Idle;
+    // Once finished loading (either successfully or unsuccessfully), this will
+    // contain the result until acknowledged by the main thread
+    std::optional<AudioLoadResult> pendingAudioLoadResult;
+    std::mutex pendingAudioLoadResultMutex;
+    std::jthread audioLoadThread;
+    ProgressTracker audioLoadProgress;
 
     void OpenFile(const std::string& path);
 };

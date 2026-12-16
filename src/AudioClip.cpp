@@ -11,21 +11,29 @@ struct DecoderDestroyer {
     }
 };
 
-std::unique_ptr<AudioClip> LoadAudioClipFromFile(const std::string& filePath,
-                                                 std::stop_token cancelToken) {
+AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
+                                      std::stop_token stopToken,
+                                      ProgressTracker& progress) {
     // Auto destroy the decoder when returning from this function
     std::unique_ptr<MIX_AudioDecoder, DecoderDestroyer> decoder(
         MIX_CreateAudioDecoder(filePath.c_str(), 0));
 
     if (!decoder) {
         LogSDLError("MIX_CreateAudioDecoder");
-        return nullptr;
+        return {false, nullptr, SDL_GetError()};
     }
 
     SDL_AudioSpec sourceSpec;
     if (!MIX_GetAudioDecoderFormat(decoder.get(), &sourceSpec)) {
         LogSDLError("MIX_GetAudioDecoderFormat");
-        return nullptr;
+        return {false, nullptr, SDL_GetError()};
+    }
+
+    SDL_PropertiesID props = MIX_GetAudioDecoderProperties(decoder.get());
+    Sint64 durationFrames = SDL_GetNumberProperty(
+        props, MIX_PROP_METADATA_DURATION_FRAMES_NUMBER, -1);
+    if (durationFrames > 0) {
+        progress.total.store(durationFrames, std::memory_order_relaxed);
     }
 
     SDL_AudioSpec targetSpec;
@@ -40,25 +48,32 @@ std::unique_ptr<AudioClip> LoadAudioClipFromFile(const std::string& filePath,
 
     std::vector<float> buffer(4096 * targetSpec.channels);
     while (true) {
-        if (cancelToken.stop_requested()) {
-            return nullptr;
+        if (stopToken.stop_requested()) {
+            return {false, nullptr, {}};
         }
 
         int bytesRead =
             MIX_DecodeAudio(decoder.get(), buffer.data(),
                             buffer.size() * sizeof(float), &targetSpec);
-        if (bytesRead <= 0) {  // End of file
+        if (bytesRead < 0) {
+            LogSDLError("MIX_DecodeAudio");
+            return {false, nullptr, SDL_GetError()};
+        }
+        if (bytesRead == 0) {  // End of file
             break;
         }
 
         size_t samplesRead = bytesRead / sizeof(float);
         clip->samples.insert(clip->samples.end(), buffer.begin(),
                              buffer.begin() + samplesRead);
+
+        size_t framesRead = samplesRead / clip->channels;
+        progress.done.fetch_add(framesRead, std::memory_order_relaxed);
     }
 
-    if (cancelToken.stop_requested()) {
-        return nullptr;
+    if (stopToken.stop_requested()) {
+        return {false, nullptr, {}};
     }
 
-    return clip;
+    return {true, std::move(clip), {}};
 }

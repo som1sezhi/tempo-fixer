@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3_mixer/SDL_mixer.h>
 
+#include <algorithm>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -34,7 +35,13 @@ static void SDLCALL OpenFileCallback(void* userdata,
 
 App::App(SDL_Window* window) : window(window) {}
 
-App::~App() {}
+App::~App() {
+    // Cancel any active jobs
+    if (audioLoadThread.joinable()) {
+        audioLoadThread.request_stop();
+        audioLoadThread.join();
+    }
+}
 
 void App::OnFrame() {
     ImGuiIO& io = ImGui::GetIO();
@@ -53,8 +60,27 @@ void App::OnFrame() {
         }
     }
 
-    // Start the Dear ImGui frame
+    {
+        std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
+        // Receive audio loading result if done loading
+        if (pendingAudioLoadResult.has_value()) {
+            auto& result = pendingAudioLoadResult.value();
+            if (audioLoadThread.joinable()) {
+                audioLoadThread.join();
+            }
+            if (result.success) {
+                audioLoadState = AudioLoadState::Ready;
+                audioClip = std::move(result.clip);
+                // TODO: start FFT job here
+            } else if (!result.error.empty()) {
+                audioLoadState = AudioLoadState::Failed;
+                SDL_Log("Failed to load audio clip: %s", result.error.c_str());
+            }
+            pendingAudioLoadResult.reset();
+        }
+    }
 
+    // Start the Dear ImGui frame
     ImGui::NewFrame();
     ImGui::DockSpaceOverViewport();
 
@@ -89,6 +115,21 @@ void App::OnFrame() {
                         audioClip->GetDurationSeconds());
         } else {
             ImGui::Text("No audio clip loaded.");
+        }
+        if (audioLoadState == AudioLoadState::Loading) {
+            ImGui::Text("Loading audio clip...");
+            uint64_t done =
+                audioLoadProgress.done.load(std::memory_order_relaxed);
+            uint64_t total =
+                audioLoadProgress.total.load(std::memory_order_relaxed);
+            if (total > 0) {
+                float progress =
+                    std::clamp(static_cast<float>(done) / total, 0.0f, 1.0f);
+                ImGui::ProgressBar(
+                    progress, ImVec2(-1.0f, 0.0f),
+                    (std::to_string(static_cast<int>(progress * 100.0f)) + "%")
+                        .c_str());
+            }
         }
         ImGui::End();
     }
@@ -149,8 +190,25 @@ void App::OnFrame() {
 }
 
 void App::OpenFile(const std::string& path) {
-    auto clip = LoadAudioClipFromFile(path, std::stop_token());
-    if (clip) {
-        audioClip = std::move(clip);
+    // Cancel old job
+    if (audioLoadThread.joinable()) {
+        audioLoadThread.request_stop();
+        audioLoadThread.join();
     }
+    // Don't try to load anything in the meantime
+    {
+        std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
+        pendingAudioLoadResult.reset();
+    }
+    // Reset progress
+    audioLoadProgress.done.store(0);
+    audioLoadProgress.total.store(0);
+    audioLoadState = AudioLoadState::Loading;
+    // Start new job
+    audioLoadThread = std::jthread([this, path](std::stop_token stopToken) {
+        auto result = LoadAudioClipFromFile(path, stopToken, audioLoadProgress);
+
+        std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
+        pendingAudioLoadResult = std::move(result);
+    });
 }
