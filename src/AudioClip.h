@@ -24,8 +24,10 @@ struct AudioClip {
     }
 };
 
+enum class AudioLoadResultStatus { Success, Failure, Cancelled };
+
 struct AudioLoadResult {
-    bool success = false;
+    AudioLoadResultStatus status = AudioLoadResultStatus::Failure;
     std::unique_ptr<AudioClip> clip;
     std::string error;
 };

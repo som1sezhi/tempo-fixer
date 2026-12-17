@@ -20,13 +20,13 @@ AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
 
     if (!decoder) {
         LogSDLError("MIX_CreateAudioDecoder");
-        return {false, nullptr, SDL_GetError()};
+        return {AudioLoadResultStatus::Failure, nullptr, SDL_GetError()};
     }
 
     SDL_AudioSpec sourceSpec;
     if (!MIX_GetAudioDecoderFormat(decoder.get(), &sourceSpec)) {
         LogSDLError("MIX_GetAudioDecoderFormat");
-        return {false, nullptr, SDL_GetError()};
+        return {AudioLoadResultStatus::Failure, nullptr, SDL_GetError()};
     }
 
     SDL_PropertiesID props = MIX_GetAudioDecoderProperties(decoder.get());
@@ -49,7 +49,7 @@ AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
     std::vector<float> buffer(4096 * targetSpec.channels);
     while (true) {
         if (stopToken.stop_requested()) {
-            return {false, nullptr, {}};
+            return {AudioLoadResultStatus::Cancelled, nullptr, {}};
         }
 
         int bytesRead =
@@ -57,7 +57,7 @@ AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
                             buffer.size() * sizeof(float), &targetSpec);
         if (bytesRead < 0) {
             LogSDLError("MIX_DecodeAudio");
-            return {false, nullptr, SDL_GetError()};
+            return {AudioLoadResultStatus::Failure, nullptr, SDL_GetError()};
         }
         if (bytesRead == 0) {  // End of file
             break;
@@ -72,8 +72,8 @@ AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
     }
 
     if (stopToken.stop_requested()) {
-        return {false, nullptr, {}};
+        return {AudioLoadResultStatus::Cancelled, nullptr, {}};
     }
 
-    return {true, std::move(clip), {}};
+    return {AudioLoadResultStatus::Success, std::move(clip), {}};
 }

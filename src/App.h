@@ -24,6 +24,8 @@ class App {
 
     std::unique_ptr<AudioClip> audioClip;
 
+    std::string statusBarText = "Ready";
+
     bool showDemoWindow = true;
     bool showAnotherWindow = false;
     ImVec4 clearColor = ImVec4(0.45f, 0.55f, 1.00f, 1.00f);

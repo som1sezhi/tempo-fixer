@@ -1,6 +1,7 @@
 #include "App.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include <SDL3/SDL.h>
 #include <SDL3_mixer/SDL_mixer.h>
 
@@ -8,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <format>
 
 #include "Logging.h"
 #include "AudioClip.h"
@@ -68,15 +70,33 @@ void App::OnFrame() {
             if (audioLoadThread.joinable()) {
                 audioLoadThread.join();
             }
-            if (result.success) {
+            if (result.status == AudioLoadResultStatus::Success) {
                 audioLoadState = AudioLoadState::Ready;
                 audioClip = std::move(result.clip);
                 // TODO: start FFT job here
-            } else if (!result.error.empty()) {
+                statusBarText = "Ready";
+            } else if (result.status == AudioLoadResultStatus::Failure) {
                 audioLoadState = AudioLoadState::Failed;
-                SDL_Log("Failed to load audio clip: %s", result.error.c_str());
+                statusBarText = "Error: " + result.error;
             }
+            // NOTE: if status is Cancelled, this can only happen if a new
+            // loading job has superseded it -> the audioLoadState should
+            // still be Loading, so we don't need to do anything.
+
             pendingAudioLoadResult.reset();
+        }
+    }
+    // Update status bar while loading
+    if (audioLoadState == AudioLoadState::Loading) {
+        statusBarText = "Loading audio...";
+        uint64_t done = audioLoadProgress.done.load(std::memory_order_relaxed);
+        uint64_t total =
+            audioLoadProgress.total.load(std::memory_order_relaxed);
+        if (total > 0) {
+            float progress =
+                std::clamp(static_cast<float>(done) / total, 0.0f, 1.0f);
+            statusBarText +=
+                std::format(" {}%", static_cast<int>(progress * 100.0f));
         }
     }
 
@@ -84,6 +104,7 @@ void App::OnFrame() {
     ImGui::NewFrame();
     ImGui::DockSpaceOverViewport();
 
+    // Menu bar
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu("File")) {
             if (ImGui::MenuItem("Open...")) {
@@ -115,21 +136,6 @@ void App::OnFrame() {
                         audioClip->GetDurationSeconds());
         } else {
             ImGui::Text("No audio clip loaded.");
-        }
-        if (audioLoadState == AudioLoadState::Loading) {
-            ImGui::Text("Loading audio clip...");
-            uint64_t done =
-                audioLoadProgress.done.load(std::memory_order_relaxed);
-            uint64_t total =
-                audioLoadProgress.total.load(std::memory_order_relaxed);
-            if (total > 0) {
-                float progress =
-                    std::clamp(static_cast<float>(done) / total, 0.0f, 1.0f);
-                ImGui::ProgressBar(
-                    progress, ImVec2(-1.0f, 0.0f),
-                    (std::to_string(static_cast<int>(progress * 100.0f)) + "%")
-                        .c_str());
-            }
         }
         ImGui::End();
     }
@@ -186,6 +192,20 @@ void App::OnFrame() {
         ImGui::End();
     }
 
+    // Status bar
+    float height = ImGui::GetFrameHeight();
+    ImGuiWindowFlags statusBarWindowFlags = ImGuiWindowFlags_NoScrollbar |
+                                            ImGuiWindowFlags_NoSavedSettings |
+                                            ImGuiWindowFlags_MenuBar;
+    if (ImGui::BeginViewportSideBar("##StatusBar", NULL, ImGuiDir_Down, height,
+                                    statusBarWindowFlags)) {
+        if (ImGui::BeginMenuBar()) {
+            ImGui::TextUnformatted(statusBarText.c_str());
+            ImGui::EndMenuBar();
+        }
+        ImGui::End();
+    }
+
     ImGui::Render();
 }
 
@@ -195,11 +215,15 @@ void App::OpenFile(const std::string& path) {
         audioLoadThread.request_stop();
         audioLoadThread.join();
     }
-    // Don't try to load anything in the meantime
+    // Don't try to load anything in the meantime.
+    // Also, if the old job was cancelled, this clears the old cancelled
+    // load result, so we don't need to handle that case elsewhere.
     {
         std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
         pendingAudioLoadResult.reset();
     }
+    // Clear old data
+    audioClip.reset();
     // Reset progress
     audioLoadProgress.done.store(0);
     audioLoadProgress.total.store(0);
