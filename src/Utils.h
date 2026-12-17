@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 
 struct ProgressTracker {
     std::atomic<std::uint64_t> done{0};

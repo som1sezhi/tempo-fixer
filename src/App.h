@@ -24,7 +24,7 @@ class App {
 
     std::unique_ptr<AudioClip> audioClip;
 
-    std::string statusBarText = "Ready";
+    std::string statusBarText = "No file loaded";
 
     bool showDemoWindow = true;
     bool showAnotherWindow = false;

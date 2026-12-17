@@ -2,6 +2,7 @@
 #include <SDL3_mixer/SDL_mixer.h>
 #include <memory>
 #include <stop_token>
+#include <format>
 
 #include "Logging.h"
 
@@ -28,6 +29,12 @@ AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
         LogSDLError("MIX_GetAudioDecoderFormat");
         return {AudioLoadResultStatus::Failure, nullptr, SDL_GetError()};
     }
+    if (sourceSpec.freq <= 0 || sourceSpec.channels <= 0) {
+        return {AudioLoadResultStatus::Failure, nullptr,
+                std::format("Invalid source sample rate/channel count "
+                            "(sample rate = {}, channels = {})",
+                            sourceSpec.freq, sourceSpec.channels)};
+    }
 
     SDL_PropertiesID props = MIX_GetAudioDecoderProperties(decoder.get());
     Sint64 durationFrames = SDL_GetNumberProperty(
@@ -47,20 +54,26 @@ AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
     clip->filePath = filePath;
 
     std::vector<float> buffer(4096 * targetSpec.channels);
+    const size_t frameSizeBytes = sizeof(float) * clip->channels;
+    const int bufferLen =
+        4096 * targetSpec.channels * static_cast<int>(sizeof(float));
     while (true) {
         if (stopToken.stop_requested()) {
             return {AudioLoadResultStatus::Cancelled, nullptr, {}};
         }
 
-        int bytesRead =
-            MIX_DecodeAudio(decoder.get(), buffer.data(),
-                            buffer.size() * sizeof(float), &targetSpec);
+        int bytesRead = MIX_DecodeAudio(decoder.get(), buffer.data(), bufferLen,
+                                        &targetSpec);
         if (bytesRead < 0) {
             LogSDLError("MIX_DecodeAudio");
             return {AudioLoadResultStatus::Failure, nullptr, SDL_GetError()};
         }
         if (bytesRead == 0) {  // End of file
             break;
+        }
+        if (bytesRead % frameSizeBytes != 0) {
+            return {AudioLoadResultStatus::Failure, nullptr,
+                    "Decoder returned a partial frame"};
         }
 
         size_t samplesRead = bytesRead / sizeof(float);

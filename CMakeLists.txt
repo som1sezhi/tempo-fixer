@@ -1,6 +1,7 @@
 # 3.13 required for target_sources() to resolve paths
 # relative to current source dir
-cmake_minimum_required(VERSION 3.13)
+# 3.24 required for CMAKE_COMPILE_WARNING_AS_ERROR
+cmake_minimum_required(VERSION 3.24)
 
 project(tempo-fixer)
 set(CMAKE_CXX_STANDARD 20)

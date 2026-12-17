@@ -54,38 +54,44 @@ void App::OnFrame() {
     //     return;
     // }
 
+    std::string openFileRequestPath = "";
     {
         std::lock_guard<std::mutex> lock(openFileRequest.mutex);
         if (openFileRequest.path.has_value()) {
-            OpenFile(openFileRequest.path.value());
+            openFileRequestPath = openFileRequest.path.value();
             openFileRequest.path = std::nullopt;
         }
     }
+    if (!openFileRequestPath.empty()) {
+        OpenFile(openFileRequestPath);
+    }
 
+    // Receive audio loading result if done loading
+    std::optional<AudioLoadResult> audioLoadResult;
     {
         std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
-        // Receive audio loading result if done loading
-        if (pendingAudioLoadResult.has_value()) {
-            auto& result = pendingAudioLoadResult.value();
-            if (audioLoadThread.joinable()) {
-                audioLoadThread.join();
-            }
-            if (result.status == AudioLoadResultStatus::Success) {
-                audioLoadState = AudioLoadState::Ready;
-                audioClip = std::move(result.clip);
-                // TODO: start FFT job here
-                statusBarText = "Ready";
-            } else if (result.status == AudioLoadResultStatus::Failure) {
-                audioLoadState = AudioLoadState::Failed;
-                statusBarText = "Error: " + result.error;
-            }
-            // NOTE: if status is Cancelled, this can only happen if a new
-            // loading job has superseded it -> the audioLoadState should
-            // still be Loading, so we don't need to do anything.
-
-            pendingAudioLoadResult.reset();
-        }
+        audioLoadResult = std::move(pendingAudioLoadResult);
+        pendingAudioLoadResult.reset();
     }
+    if (audioLoadResult.has_value()) {
+        auto& result = audioLoadResult.value();
+        if (audioLoadThread.joinable()) {
+            audioLoadThread.join();
+        }
+        if (result.status == AudioLoadResultStatus::Success) {
+            audioLoadState = AudioLoadState::Ready;
+            audioClip = std::move(result.clip);
+            // TODO: start FFT job here
+            statusBarText = "Ready";
+        } else if (result.status == AudioLoadResultStatus::Failure) {
+            audioLoadState = AudioLoadState::Failed;
+            statusBarText = "Error: " + result.error;
+        }
+        // NOTE: if status is Cancelled, this can only happen if a new
+        // loading job has superseded it -> the audioLoadState should
+        // still be Loading, so we don't need to do anything.
+    }
+
     // Update status bar while loading
     if (audioLoadState == AudioLoadState::Loading) {
         statusBarText = "Loading audio...";
@@ -230,9 +236,17 @@ void App::OpenFile(const std::string& path) {
     audioLoadState = AudioLoadState::Loading;
     // Start new job
     audioLoadThread = std::jthread([this, path](std::stop_token stopToken) {
-        auto result = LoadAudioClipFromFile(path, stopToken, audioLoadProgress);
+        AudioLoadResult result;
+        try {
+            result = LoadAudioClipFromFile(path, stopToken, audioLoadProgress);
+        } catch (const std::exception& e) {
+            // Catch OOM
+            result = {AudioLoadResultStatus::Failure, nullptr, e.what()};
+        }
 
-        std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
-        pendingAudioLoadResult = std::move(result);
+        {
+            std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
+            pendingAudioLoadResult = std::move(result);
+        }
     });
 }
