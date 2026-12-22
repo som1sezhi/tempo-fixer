@@ -6,7 +6,7 @@
 
 #include "Logging.h"
 
-struct DecoderDestroyer {
+struct DecoderDeleter {
     void operator()(MIX_AudioDecoder* decoder) const {
         MIX_DestroyAudioDecoder(decoder);
     }
@@ -16,7 +16,7 @@ AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
                                       std::stop_token stopToken,
                                       ProgressTracker& progress) {
     // Auto destroy the decoder when returning from this function
-    std::unique_ptr<MIX_AudioDecoder, DecoderDestroyer> decoder(
+    std::unique_ptr<MIX_AudioDecoder, DecoderDeleter> decoder(
         MIX_CreateAudioDecoder(filePath.c_str(), 0));
 
     if (!decoder) {
@@ -40,7 +40,7 @@ AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
     Sint64 durationFrames = SDL_GetNumberProperty(
         props, MIX_PROP_METADATA_DURATION_FRAMES_NUMBER, -1);
     if (durationFrames > 0) {
-        progress.total.store(durationFrames, std::memory_order_relaxed);
+        progress.SetTotal(durationFrames);
     }
 
     SDL_AudioSpec targetSpec;
@@ -81,7 +81,7 @@ AudioLoadResult LoadAudioClipFromFile(const std::string& filePath,
                              buffer.begin() + samplesRead);
 
         size_t framesRead = samplesRead / clip->channels;
-        progress.done.fetch_add(framesRead, std::memory_order_relaxed);
+        progress.AddToDone(framesRead);
     }
 
     if (stopToken.stop_requested()) {

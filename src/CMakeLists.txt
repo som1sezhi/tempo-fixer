@@ -3,4 +3,5 @@ target_sources(tempo-fixer PRIVATE
     App.cpp
     AudioClip.cpp
     Logging.cpp
+    Spectrogram.cpp
 )

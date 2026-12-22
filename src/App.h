@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "AudioClip.h"
+#include "Spectrogram.h"
 #include "Utils.h"
 
 enum class AudioLoadState { Idle, Loading, Ready, Failed };
@@ -23,8 +24,7 @@ class App {
     SDL_Window* window = nullptr;
 
     std::unique_ptr<AudioClip> audioClip;
-
-    std::string statusBarText = "No file loaded";
+    std::unique_ptr<Spectrogram> spectrogram;
 
     bool showDemoWindow = true;
     bool showAnotherWindow = false;
@@ -37,6 +37,14 @@ class App {
     std::mutex pendingAudioLoadResultMutex;
     std::jthread audioLoadThread;
     ProgressTracker audioLoadProgress;
+    std::string audioLoadError = "";
+
+    std::optional<AnalysisResult> pendingAnalysisResult;
+    std::mutex pendingAnalysisResultMutex;
+    std::jthread analysisThread;
+    ProgressTracker analysisProgress;
+    std::string analysisError = "";
 
     void OpenFile(const std::string& path);
+    void StartAnalysis();
 };

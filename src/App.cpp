@@ -35,6 +35,16 @@ static void SDLCALL OpenFileCallback(void* userdata,
     // else: no file selected, ignore
 }
 
+static std::string GetProgressPercentSuffix(const ProgressTracker& progress) {
+    uint64_t done = progress.GetDone();
+    uint64_t total = progress.GetTotal();
+    if (total > 0) {
+        float p = std::clamp(static_cast<float>(done) / total, 0.0f, 1.0f);
+        return std::format(" {}%", static_cast<int>(p * 100.0f));
+    }
+    return "";
+}
+
 App::App(SDL_Window* window) : window(window) {}
 
 App::~App() {
@@ -42,6 +52,10 @@ App::~App() {
     if (audioLoadThread.joinable()) {
         audioLoadThread.request_stop();
         audioLoadThread.join();
+    }
+    if (analysisThread.joinable()) {
+        analysisThread.request_stop();
+        analysisThread.join();
     }
 }
 
@@ -81,29 +95,52 @@ void App::OnFrame() {
         if (result.status == AudioLoadResultStatus::Success) {
             audioLoadState = AudioLoadState::Ready;
             audioClip = std::move(result.clip);
-            // TODO: start FFT job here
-            statusBarText = "Ready";
+            StartAnalysis();
         } else if (result.status == AudioLoadResultStatus::Failure) {
             audioLoadState = AudioLoadState::Failed;
-            statusBarText = "Error: " + result.error;
+            audioLoadError = "Error: " + result.error;
         }
         // NOTE: if status is Cancelled, this can only happen if a new
         // loading job has superseded it -> the audioLoadState should
         // still be Loading, so we don't need to do anything.
     }
 
-    // Update status bar while loading
-    if (audioLoadState == AudioLoadState::Loading) {
-        statusBarText = "Loading audio...";
-        uint64_t done = audioLoadProgress.done.load(std::memory_order_relaxed);
-        uint64_t total =
-            audioLoadProgress.total.load(std::memory_order_relaxed);
-        if (total > 0) {
-            float progress =
-                std::clamp(static_cast<float>(done) / total, 0.0f, 1.0f);
-            statusBarText +=
-                std::format(" {}%", static_cast<int>(progress * 100.0f));
+    // Receive spectrogram result if done analyzing
+    std::optional<AnalysisResult> analysisResult;
+    {
+        std::lock_guard<std::mutex> lock(pendingAnalysisResultMutex);
+        analysisResult = std::move(pendingAnalysisResult);
+        pendingAnalysisResult.reset();
+    }
+    if (analysisResult.has_value()) {
+        auto& result = analysisResult.value();
+        if (analysisThread.joinable()) {
+            analysisThread.join();
         }
+        if (result.status == AnalysisResultStatus::Success) {
+            spectrogram = std::move(result.spectrogram);
+        } else if (result.status == AnalysisResultStatus::Failure) {
+            analysisError = "Error: " + result.error;
+        }
+    }
+
+    std::string statusBarText;
+    if (audioLoadState == AudioLoadState::Ready) {
+        if (spectrogram) {
+            statusBarText = "Ready";
+        } else if (!analysisError.empty()) {
+            statusBarText = analysisError;
+        } else {
+            statusBarText = "Analyzing audio..." +
+                            GetProgressPercentSuffix(analysisProgress);
+        }
+    } else if (audioLoadState == AudioLoadState::Failed) {
+        statusBarText = audioLoadError;
+    } else if (audioLoadState == AudioLoadState::Loading) {
+        statusBarText =
+            "Loading audio..." + GetProgressPercentSuffix(audioLoadProgress);
+    } else {  // Idle
+        statusBarText = "No file loaded";
     }
 
     // Start the Dear ImGui frame
@@ -140,6 +177,10 @@ void App::OnFrame() {
             ImGui::Text("Sample Count: %zu", audioClip->GetSampleCount());
             ImGui::Text("Duration: %.2f seconds",
                         audioClip->GetDurationSeconds());
+            if (spectrogram) {
+                ImGui::Text("Spectrogram: %zu columns, %d bins",
+                            spectrogram->columns, spectrogram->bins);
+            }
         } else {
             ImGui::Text("No audio clip loaded.");
         }
@@ -216,10 +257,14 @@ void App::OnFrame() {
 }
 
 void App::OpenFile(const std::string& path) {
-    // Cancel old job
+    // Cancel old jobs
     if (audioLoadThread.joinable()) {
         audioLoadThread.request_stop();
         audioLoadThread.join();
+    }
+    if (analysisThread.joinable()) {
+        analysisThread.request_stop();
+        analysisThread.join();
     }
     // Don't try to load anything in the meantime.
     // Also, if the old job was cancelled, this clears the old cancelled
@@ -228,12 +273,21 @@ void App::OpenFile(const std::string& path) {
         std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
         pendingAudioLoadResult.reset();
     }
+    {
+        std::lock_guard<std::mutex> lock(pendingAnalysisResultMutex);
+        pendingAnalysisResult.reset();
+    }
     // Clear old data
     audioClip.reset();
+    audioLoadError.clear();
+    spectrogram.reset();
+    analysisError.clear();
     // Reset progress
-    audioLoadProgress.done.store(0);
-    audioLoadProgress.total.store(0);
+    audioLoadProgress.SetDone(0);
+    audioLoadProgress.SetTotal(0);
     audioLoadState = AudioLoadState::Loading;
+    analysisProgress.SetDone(0);
+    analysisProgress.SetTotal(0);
     // Start new job
     audioLoadThread = std::jthread([this, path](std::stop_token stopToken) {
         AudioLoadResult result;
@@ -247,6 +301,31 @@ void App::OpenFile(const std::string& path) {
         {
             std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
             pendingAudioLoadResult = std::move(result);
+        }
+    });
+}
+
+void App::StartAnalysis() {
+    // These are already reset in OpenFile(), but just in case we'd like to
+    // re-run analysis separately, we reset the analysis-related state
+    spectrogram.reset();
+    analysisError.clear();
+    analysisProgress.SetDone(0);
+    analysisProgress.SetTotal(0);
+
+    const AudioClip* clip = audioClip.get();
+    analysisThread = std::jthread([this, clip](std::stop_token stopToken) {
+        AnalysisResult result;
+        try {
+            result = AnalyzeAudioClip(*clip, stopToken, analysisProgress);
+        } catch (const std::exception& e) {
+            // Catch OOM
+            result = {AnalysisResultStatus::Failure, nullptr, e.what()};
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(pendingAnalysisResultMutex);
+            pendingAnalysisResult = std::move(result);
         }
     });
 }

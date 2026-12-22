@@ -12,6 +12,7 @@ find_package(glad CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)
 find_package(SDL3_mixer CONFIG REQUIRED)
+find_package(FFTW3f CONFIG REQUIRED)
 
 add_executable(tempo-fixer)
 
@@ -23,4 +24,5 @@ target_link_libraries(tempo-fixer PRIVATE
     SDL3::SDL3
     imgui::imgui
     SDL3_mixer::SDL3_mixer
+    FFTW3::fftw3f
 )
