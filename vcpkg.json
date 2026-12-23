@@ -1,16 +1,17 @@
 {
   "dependencies": [
-    "opengl",
+    "fftw3",
     "glad",
-    "sdl3",
     {
       "name": "imgui",
       "features": [
-        "sdl3-binding",
+        "docking-experimental",
         "opengl3-binding",
-        "docking-experimental"
+        "sdl3-binding"
       ]
     },
+    "opengl",
+    "sdl3",
     {
       "name": "sdl3-mixer",
       "features": [
@@ -21,6 +22,6 @@
         "wavpack"
       ]
     },
-    "fftw3"
+    "tinycolormap"
   ]
 }

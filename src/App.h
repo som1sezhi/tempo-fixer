@@ -6,10 +6,12 @@
 #include <thread>
 #include <mutex>
 #include <optional>
+#include <cstdint>
 
 #include "AudioClip.h"
 #include "Spectrogram.h"
 #include "Utils.h"
+#include "Image.h"
 
 enum class AudioLoadState { Idle, Loading, Ready, Failed };
 
@@ -25,6 +27,11 @@ class App {
 
     std::unique_ptr<AudioClip> audioClip;
     std::unique_ptr<Spectrogram> spectrogram;
+
+    std::unique_ptr<Image> spectrogramImage;
+    std::vector<std::uint8_t> spectrogramImageData;
+    bool shouldRedrawSpectrogram = false;
+    TimeRange spectrogramViewRange;
 
     bool showDemoWindow = true;
     bool showAnotherWindow = false;
@@ -47,4 +54,6 @@ class App {
 
     void OpenFile(const std::string& path);
     void StartAnalysis();
+
+    void RenderSpectrogramWindow();
 };

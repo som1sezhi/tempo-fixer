@@ -24,3 +24,11 @@ struct ProgressTracker {
         return total.load(std::memory_order_relaxed);
     }
 };
+
+struct TimeRange {
+    double start;
+    double end;
+
+    double Length() const { return end - start; }
+    double Lerp(double t) const { return start + t * (end - start); }
+};

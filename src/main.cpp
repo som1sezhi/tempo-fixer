@@ -10,6 +10,7 @@
 
 #include "App.h"
 #include "Logging.h"
+#include "Colormap.h"
 
 /* We will use this renderer to draw into this window every frame. */
 static SDL_Window* window = NULL;
@@ -148,6 +149,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
 
     App* app = new App(window);
     *appstate = (void*)app;
+
+    BuildColorLUT();
 
     return SDL_APP_CONTINUE; /* carry on with the program! */
 }

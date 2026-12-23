@@ -26,3 +26,6 @@ target_link_libraries(tempo-fixer PRIVATE
     SDL3_mixer::SDL3_mixer
     FFTW3::fftw3f
 )
+
+find_path(TINYCOLORMAP_INCLUDE_DIRS "tinycolormap.hpp" REQUIRED)
+target_include_directories(tempo-fixer PRIVATE ${TINYCOLORMAP_INCLUDE_DIRS})

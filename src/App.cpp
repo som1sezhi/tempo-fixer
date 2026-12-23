@@ -13,6 +13,7 @@
 
 #include "Logging.h"
 #include "AudioClip.h"
+#include "Spectrogram.h"
 
 struct OpenFileRequest {
     std::mutex mutex;
@@ -119,6 +120,8 @@ void App::OnFrame() {
         }
         if (result.status == AnalysisResultStatus::Success) {
             spectrogram = std::move(result.spectrogram);
+            spectrogramViewRange = {0.0, audioClip->GetDurationSeconds()};
+            shouldRedrawSpectrogram = true;
         } else if (result.status == AnalysisResultStatus::Failure) {
             analysisError = "Error: " + result.error;
         }
@@ -186,6 +189,8 @@ void App::OnFrame() {
         }
         ImGui::End();
     }
+
+    RenderSpectrogramWindow();
 
     // 1. Show the big demo window (Most of the sample code is in
     // ImGui::ShowDemoWindow()! You can browse its code to learn more about Dear
@@ -328,4 +333,94 @@ void App::StartAnalysis() {
             pendingAnalysisResult = std::move(result);
         }
     });
+}
+
+void App::RenderSpectrogramWindow() {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGuiWindowFlags windowFlags =
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    ImGui::Begin("Spectrogram", nullptr, windowFlags);
+    if (spectrogram) {
+        ImVec2 dims = ImGui::GetContentRegionAvail();
+        ImVec2 windowPos = ImGui::GetCursorScreenPos();
+        // Integer dimensions for image data
+        std::uint32_t viewW = static_cast<std::uint32_t>(dims.x);
+        std::uint32_t viewH = static_cast<std::uint32_t>(dims.y);
+        if (viewW == 0 || viewH == 0) {
+            ImGui::End();
+            ImGui::PopStyleVar();
+            return;
+        }
+
+        // Handle interactivity ================
+
+        ImGui::InvisibleButton("##SpectrogramImage", dims,
+                               ImGuiButtonFlags_MouseButtonLeft |
+                                   ImGuiButtonFlags_MouseButtonMiddle);
+        ImGuiIO& io = ImGui::GetIO();
+        double duration = audioClip->GetDurationSeconds();
+        double newStart = spectrogramViewRange.start;
+        double newViewSize = spectrogramViewRange.Length();
+        // Zoom with mouse wheel
+        if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f) {
+            double t =
+                std::clamp((io.MousePos.x - windowPos.x) / dims.x, 0.0f, 1.0f);
+            double mouseTime = spectrogramViewRange.Lerp(t);
+            // Minimum zoom level (16 columns)
+            double minViewSize =
+                std::min(16.0 * spectrogram->hopSize / spectrogram->sampleRate,
+                         duration);
+            double maxViewSize = duration;
+            newViewSize = std::clamp(
+                spectrogramViewRange.Length() * std::pow(0.9, io.MouseWheel),
+                minViewSize, maxViewSize);
+            // Zoom from mouse position
+            newStart = mouseTime - t * newViewSize;
+            shouldRedrawSpectrogram = true;
+        }
+        // Pan with mouse
+        if (ImGui::IsItemActive() && io.MouseDelta.x != 0.0f) {
+            double timeDelta =
+                static_cast<double>(io.MouseDelta.x) / dims.x * newViewSize;
+            newStart -= timeDelta;
+            shouldRedrawSpectrogram = true;
+        }
+        // Clamp view to audio clip
+        newStart =
+            std::clamp(newStart, 0.0, std::max(0.0, duration - newViewSize));
+        spectrogramViewRange = {newStart, newStart + newViewSize};
+
+        // Handle rendering ===================
+
+        // Mark spectrogram image as dirty if a resize just happened
+        if (spectrogramImage && (viewW != spectrogramImage->GetWidth() ||
+                                 viewH != spectrogramImage->GetHeight())) {
+            shouldRedrawSpectrogram = true;
+        }
+
+        // Re-render spectrogram if dirty
+        if (shouldRedrawSpectrogram) {
+            DrawSpectrogram(*spectrogram, viewW, viewH, spectrogramViewRange,
+                            spectrogramImageData);
+
+            if (!spectrogramImage) {
+                // Create image if it doens't exist yet
+                spectrogramImage = std::make_unique<Image>(
+                    viewW, viewH, spectrogramImageData.data());
+            } else {
+                spectrogramImage->SetData(viewW, viewH,
+                                          spectrogramImageData.data());
+            }
+
+            shouldRedrawSpectrogram = false;
+        }
+
+        // Display image
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->AddImage(static_cast<ImTextureID>(spectrogramImage->GetID()),
+                           windowPos,
+                           {windowPos.x + dims.x, windowPos.y + dims.y});
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
 }

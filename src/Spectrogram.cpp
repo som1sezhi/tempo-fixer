@@ -5,6 +5,9 @@
 #include <numbers>
 #include <algorithm>
 #include <numeric>
+#include <cstring>
+
+#include "Colormap.h"
 
 struct AnalyzeDeleter {
     void operator()(void* p) const { fftwf_free(p); }
@@ -49,6 +52,7 @@ AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
     }
 
     constexpr int N = 2048;
+    constexpr int windowSize = 2048;
     constexpr int hopSize = 512;
     constexpr int numBins = N / 2 + 1;
     std::unique_ptr<float[], AnalyzeDeleter> in(fftwf_alloc_real(N));
@@ -66,7 +70,7 @@ AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
     }
 
     std::vector<float> monoClip = MakeClipMono(clip);
-    std::vector<float> hann = MakeHannWindow(N);
+    std::vector<float> hann = MakeHannWindow(windowSize);
     float windowSum = std::accumulate(hann.begin(), hann.end(), 0.0f);
 
     size_t numCols =
@@ -87,9 +91,11 @@ AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
         }
 
         std::int64_t center = static_cast<std::int64_t>(col) * hopSize;
+
         // Window is in [start, end)
-        std::int64_t start = center - N / 2;  // inclusive
-        std::int64_t end = start + N;         // exclusive
+        std::int64_t start = center - windowSize / 2;  // inclusive
+        std::int64_t end = start + windowSize;         // exclusive
+        std::int64_t fftStart = center - N / 2;        // inclusive
         // Zero-padding
         std::fill(in.get(), in.get() + N, 0.0f);
         // Populate window with samples from source
@@ -97,7 +103,8 @@ AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
         std::int64_t last = std::min<std::int64_t>(end, clip.GetSampleCount());
         for (std::int64_t clipIdx = first; clipIdx < last; clipIdx++) {
             std::int64_t windowIdx = clipIdx - start;
-            in[windowIdx] = monoClip[clipIdx] * hann[windowIdx];
+            std::int64_t fftIdx = clipIdx - fftStart;
+            in[fftIdx] = monoClip[clipIdx] * hann[windowIdx];
         }
 
         fftwf_execute(plan.get());
@@ -123,4 +130,41 @@ AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
     }
 
     return {AnalysisResultStatus::Success, std::move(spectrogram), {}};
+}
+
+void DrawSpectrogram(const Spectrogram& spec, std::uint32_t width,
+                     std::uint32_t height, const TimeRange& viewRange,
+                     std::vector<std::uint8_t>& out) {
+    const float minFreq = 30.0f;
+    const float maxFreq =
+        std::min(20000.0f, static_cast<float>(spec.sampleRate) * 0.5f);
+    const float logRatio = maxFreq / minFreq;
+
+    out.resize(static_cast<std::size_t>(width) * height * 4);
+    for (std::size_t x = 0; x < width; x++) {
+        for (std::size_t y = 0; y < height; y++) {
+            double u = static_cast<double>(x) / width;
+            float v = static_cast<float>(y) / height;
+
+            double time = viewRange.Lerp(u);
+            std::size_t col = static_cast<std::size_t>(
+                std::round(std::clamp(spec.TimeToColumn(time), 0.0,
+                                      static_cast<double>(spec.columns - 1))));
+
+            float freq = minFreq * std::pow(logRatio, 1.0f - v);
+            std::size_t bin = static_cast<std::size_t>(
+                std::round(std::clamp(spec.FreqToBin(freq), 0.0f,
+                                      static_cast<float>(spec.bins - 1))));
+
+            float amp = spec.values[col * spec.bins + bin];
+            float dB = 20.0f * std::log10(std::max(1e-7f, amp));
+
+            float t = (std::clamp(dB, -80.0f, 0.0f) / 80.0f) + 1.0f;
+
+            std::uint8_t val = std::round(t * 255);
+            RGBA8Color color = GetColorFromLUT(val);
+            size_t baseIdx = (y * width + x) * 4;
+            std::memcpy(out.data() + baseIdx, &color, sizeof(RGBA8Color));
+        }
+    }
 }

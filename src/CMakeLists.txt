@@ -4,4 +4,6 @@ target_sources(tempo-fixer PRIVATE
     AudioClip.cpp
     Logging.cpp
     Spectrogram.cpp
+    Image.cpp
+    Colormap.cpp
 )
