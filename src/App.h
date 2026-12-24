@@ -55,6 +55,8 @@ class App {
     ProgressTracker analysisProgress;
     std::string analysisError = "";
 
+    std::string rightStatusText = "";
+
     void OpenFile(const std::string& path);
     void StartAnalysis();
 

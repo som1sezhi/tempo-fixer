@@ -78,6 +78,17 @@ static bool FFTSizeCombo(const char* comboLabel, int* idx,
                         itemLabels.size());
 }
 
+static std::string TimeToString(double seconds) {
+    int h = static_cast<int>(seconds / 3600.0);
+    int m = static_cast<int>(std::fmod(seconds, 3600.0) / 60.0);
+    double s = std::fmod(seconds, 60.0);
+    if (h != 0) {
+        return std::format("{}:{:02}:{:06.3f}", h, m, s);
+    } else {
+        return std::format("{}:{:06.3f}", m, s);
+    }
+}
+
 App::App(SDL_Window* window) : window(window) {}
 
 App::~App() {
@@ -196,6 +207,9 @@ void App::OnFrame() {
     ImGui::NewFrame();
     ImGui::DockSpaceOverViewport();
 
+    // Default empty, will later be filled in by widget windows as needed
+    rightStatusText.clear();
+
     // Menu bar
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu("File")) {
@@ -300,6 +314,15 @@ void App::OnFrame() {
                                     statusBarWindowFlags)) {
         if (ImGui::BeginMenuBar()) {
             ImGui::TextUnformatted(statusBarText.c_str());
+
+            float rightTextWidth =
+                ImGui::CalcTextSize(rightStatusText.c_str()).x;
+            ImGui::SameLine();
+            ImGui::SetCursorPosX(ImGui::GetCursorScreenPos().x +
+                                 ImGui::GetContentRegionAvail().x -
+                                 rightTextWidth);
+            ImGui::TextUnformatted(rightStatusText.c_str());
+
             ImGui::EndMenuBar();
         }
         ImGui::End();
@@ -420,12 +443,14 @@ void App::RenderSpectrogramWindow() {
         ImGui::InvisibleButton("##SpectrogramImage", dims,
                                ImGuiButtonFlags_MouseButtonLeft |
                                    ImGuiButtonFlags_MouseButtonMiddle);
+        bool isHovered = ImGui::IsItemHovered();
+        bool isActive = ImGui::IsItemActive();
         ImGuiIO& io = ImGui::GetIO();
         double duration = audioClip->GetDurationSeconds();
         double newStart = spectrogramViewRange.start;
         double newViewSize = spectrogramViewRange.Length();
         // Zoom with mouse wheel
-        if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f) {
+        if (isHovered && io.MouseWheel != 0.0f) {
             double t =
                 std::clamp((io.MousePos.x - windowPos.x) / dims.x, 0.0f, 1.0f);
             double mouseTime = spectrogramViewRange.Lerp(t);
@@ -442,7 +467,7 @@ void App::RenderSpectrogramWindow() {
             shouldRedrawSpectrogram = true;
         }
         // Pan with mouse
-        if (ImGui::IsItemActive() && io.MouseDelta.x != 0.0f) {
+        if (isActive && io.MouseDelta.x != 0.0f) {
             double timeDelta =
                 static_cast<double>(io.MouseDelta.x) / dims.x * newViewSize;
             newStart -= timeDelta;
@@ -452,6 +477,27 @@ void App::RenderSpectrogramWindow() {
         newStart =
             std::clamp(newStart, 0.0, std::max(0.0, duration - newViewSize));
         spectrogramViewRange = {newStart, newStart + newViewSize};
+
+        // Set right status bar text
+        if (isHovered) {
+            double u =
+                std::clamp((io.MousePos.x - windowPos.x) / dims.x, 0.0f, 1.0f);
+            double v =
+                std::clamp((io.MousePos.y - windowPos.y) / dims.y, 0.0f, 1.0f);
+            double time = spectrogramViewRange.Lerp(u);
+            float freq;
+            if (spectrogramOptions.logScale) {
+                float logRatio =
+                    spectrogramOptions.maxFreq / spectrogramOptions.minFreq;
+                freq =
+                    spectrogramOptions.minFreq * std::pow(logRatio, 1.0f - v);
+            } else {
+                freq = std::lerp(spectrogramOptions.maxFreq,
+                                 spectrogramOptions.minFreq, v);
+            }
+            rightStatusText =
+                std::format("{}, {:.0f} Hz", TimeToString(time), freq);
+        }
 
         // Handle rendering ===================
 
@@ -494,12 +540,17 @@ void App::RenderSpectrogramOptionsWindow() {
 
     float freqUpperBound =
         audioClip ? static_cast<float>(audioClip->sampleRate) * 0.5f : 20000.0f;
-    changed |= ImGui::DragFloat("Min Freq", &spectrogramOptions.minFreq, 3.0f,
-                                1.0f, freqUpperBound, "%.0f Hz",
-                                ImGuiSliderFlags_AlwaysClamp);
-    changed |= ImGui::DragFloat("Max Freq", &spectrogramOptions.maxFreq, 3.0f,
-                                1.0f, freqUpperBound, "%.0f Hz",
-                                ImGuiSliderFlags_AlwaysClamp);
+    float freqFlags =
+        ImGuiSliderFlags_AlwaysClamp |
+        (spectrogramOptions.logScale
+             ? ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_NoRoundToFormat
+             : 0);
+    changed |=
+        ImGui::DragFloat("Min Freq", &spectrogramOptions.minFreq, 9.0f, 1.0f,
+                         spectrogramOptions.maxFreq, "%.0f Hz", freqFlags);
+    changed |= ImGui::DragFloat("Max Freq", &spectrogramOptions.maxFreq, 9.0f,
+                                spectrogramOptions.minFreq, freqUpperBound,
+                                "%.0f Hz", freqFlags);
     changed |= ImGui::DragFloat("Min dB", &spectrogramOptions.minDb, 1.0f,
                                 -FLT_MAX, spectrogramOptions.maxDb, "%.1f dB",
                                 ImGuiSliderFlags_AlwaysClamp);
