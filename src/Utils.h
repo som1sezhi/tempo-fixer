@@ -31,4 +31,6 @@ struct TimeRange {
 
     double Length() const { return end - start; }
     double Lerp(double t) const { return start + t * (end - start); }
+    double InvLerp(double time) const { return (time - start) / (end - start); }
+    bool Contains(double time) const { return start <= time && time <= end; }
 };

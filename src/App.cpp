@@ -89,9 +89,18 @@ static std::string TimeToString(double seconds) {
     }
 }
 
+static float TimeToX(double time, float xStart, float width,
+                     const TimeRange& viewRange) {
+    double u = viewRange.InvLerp(time);
+    return static_cast<float>(u * width) + xStart;
+}
+
 App::App(SDL_Window* window) : window(window) {}
 
 App::~App() {
+    // Make sure player's audio is destroyed before we destroy the
+    // backing audioClip
+    player.ClearAudioClip();
     // Cancel any active jobs
     if (audioLoadThread.joinable()) {
         audioLoadThread.request_stop();
@@ -139,6 +148,10 @@ void App::OnFrame() {
         if (result.status == AudioLoadResultStatus::Success) {
             audioLoadState = AudioLoadState::Ready;
             audioClip = std::move(result.clip);
+            std::string playerErrorStr;
+            player.SetAudioClip(*audioClip, playerErrorStr);
+            // TODO: display player errors, if any
+
             // Begin computing the spectrogram
             StartAnalysis();
 
@@ -209,6 +222,14 @@ void App::OnFrame() {
 
     // Default empty, will later be filled in by widget windows as needed
     rightStatusText.clear();
+
+    if (ImGui::IsKeyPressed(ImGuiKey_Space, false) && !io.WantTextInput) {
+        if (player.IsPlaying()) {
+            player.Stop();
+        } else {
+            player.Play();
+        }
+    }
 
     // Menu bar
     if (ImGui::BeginMainMenuBar()) {
@@ -306,12 +327,12 @@ void App::OnFrame() {
     }
 
     // Status bar
-    float height = ImGui::GetFrameHeight();
+    float frameHeight = ImGui::GetFrameHeight();
     ImGuiWindowFlags statusBarWindowFlags = ImGuiWindowFlags_NoScrollbar |
                                             ImGuiWindowFlags_NoSavedSettings |
                                             ImGuiWindowFlags_MenuBar;
-    if (ImGui::BeginViewportSideBar("##StatusBar", NULL, ImGuiDir_Down, height,
-                                    statusBarWindowFlags)) {
+    if (ImGui::BeginViewportSideBar("##StatusBar", NULL, ImGuiDir_Down,
+                                    frameHeight, statusBarWindowFlags)) {
         if (ImGui::BeginMenuBar()) {
             ImGui::TextUnformatted(statusBarText.c_str());
 
@@ -325,13 +346,66 @@ void App::OnFrame() {
 
             ImGui::EndMenuBar();
         }
-        ImGui::End();
     }
+    ImGui::End();
+
+    // Playback bar
+    ImGuiStyle& style = ImGui::GetStyle();
+    const float playButtonSize = 20.0f;
+    float playbackBarHeight = playButtonSize + style.WindowPadding.y * 2.0f;
+    ImGuiWindowFlags playbackBarFlags =
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
+    if (ImGui::BeginViewportSideBar("##PlaybackBar", NULL, ImGuiDir_Down,
+                                    playbackBarHeight, playbackBarFlags)) {
+        bool canPlay = player.HasAudioClip();
+        bool isPlaying = player.IsPlaying();
+
+        // Make the button text and the rest of the text have aligned baselines
+        ImGui::PushStyleVar(
+            ImGuiStyleVar_FramePadding,
+            ImVec2(style.FramePadding.x,
+                   (playButtonSize - ImGui::GetFontSize()) * 0.5f));
+
+        ImGui::BeginDisabled(!canPlay);
+        if (ImGui::Button(isPlaying ? "Stop" : "Play",
+                          {2.0f * playButtonSize, playButtonSize})) {
+            if (isPlaying)
+                player.Stop();
+            else
+                player.Play();
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SameLine();
+        if (canPlay) {
+            ImGui::Text("%s / %s",
+                        TimeToString(player.GetCurrentPosition()).c_str(),
+                        TimeToString(audioClip->GetDurationSeconds()).c_str());
+        } else if (audioClip) {
+            ImGui::Text(
+                "Audio cannot be played right now. Check logs/terminal for "
+                "errors.");
+        } else {
+            ImGui::Text("-:--.--- / -:--.---");
+        }
+
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                             ImGui::GetContentRegionAvail().x - 135.0f);
+        ImGui::Checkbox("Follow playhead", &followPlayhead);
+
+        ImGui::PopStyleVar();
+    }
+    ImGui::End();
 
     ImGui::Render();
 }
 
 void App::OpenFile(const std::string& path) {
+    // Clear audio from player first (our AudioClip must outlive the audio in
+    // the player)
+    player.ClearAudioClip();
+
     // Analysis job should be stopped first since it requies the audio clip
     // to continue existing
     StopAnalysisJob();
@@ -438,11 +512,13 @@ void App::RenderSpectrogramWindow() {
             return;
         }
 
+        double startPos = player.GetStartPosition();
+        double playPos = player.GetCurrentPosition();
+
         // Handle interactivity ================
 
         ImGui::InvisibleButton("##SpectrogramImage", dims,
-                               ImGuiButtonFlags_MouseButtonLeft |
-                                   ImGuiButtonFlags_MouseButtonMiddle);
+                               ImGuiButtonFlags_MouseButtonLeft);
         bool isHovered = ImGui::IsItemHovered();
         bool isActive = ImGui::IsItemActive();
         ImGuiIO& io = ImGui::GetIO();
@@ -460,17 +536,29 @@ void App::RenderSpectrogramWindow() {
                          duration);
             double maxViewSize = duration;
             newViewSize = std::clamp(
-                spectrogramViewRange.Length() * std::pow(0.9, io.MouseWheel),
+                spectrogramViewRange.Length() * std::pow(0.8, io.MouseWheel),
                 minViewSize, maxViewSize);
             // Zoom from mouse position
             newStart = mouseTime - t * newViewSize;
             shouldRedrawSpectrogram = true;
         }
         // Pan with mouse
-        if (isActive && io.MouseDelta.x != 0.0f) {
-            double timeDelta =
-                static_cast<double>(io.MouseDelta.x) / dims.x * newViewSize;
-            newStart -= timeDelta;
+        static bool dragOngoingOrJustFinished = false;
+        bool isDragging = ImGui::IsMouseDragging(ImGuiMouseButton_Left);
+        bool mouseReleased = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+        if (isActive && isDragging) {
+            dragOngoingOrJustFinished = true;
+            if (io.MouseDelta.x != 0.0f) {
+                double timeDelta =
+                    static_cast<double>(io.MouseDelta.x) / dims.x * newViewSize;
+                newStart -= timeDelta;
+                shouldRedrawSpectrogram = true;
+            }
+        }
+        // Follow playhead
+        if (followPlayhead && player.IsPlaying() &&
+            !dragOngoingOrJustFinished && spectrogramViewRange.end < playPos) {
+            newStart = playPos - 0.125 * newViewSize;
             shouldRedrawSpectrogram = true;
         }
         // Clamp view to audio clip
@@ -478,8 +566,8 @@ void App::RenderSpectrogramWindow() {
             std::clamp(newStart, 0.0, std::max(0.0, duration - newViewSize));
         spectrogramViewRange = {newStart, newStart + newViewSize};
 
-        // Set right status bar text
         if (isHovered) {
+            // Set right status bar text
             double u =
                 std::clamp((io.MousePos.x - windowPos.x) / dims.x, 0.0f, 1.0f);
             double v =
@@ -496,7 +584,19 @@ void App::RenderSpectrogramWindow() {
                                  spectrogramOptions.minFreq, v);
             }
             rightStatusText =
-                std::format("{}, {:.0f} Hz", TimeToString(time), freq);
+                std::format("Mouse: {}, {:.0f} Hz", TimeToString(time), freq);
+
+            // Set playback start
+            if (!dragOngoingOrJustFinished && mouseReleased) {
+                player.SetStartPosition(time);
+                if (player.IsPlaying()) {
+                    player.Play();  // Restart from new start position
+                }
+            }
+        }
+
+        if (mouseReleased) {
+            dragOngoingOrJustFinished = false;
         }
 
         // Handle rendering ===================
@@ -526,9 +626,25 @@ void App::RenderSpectrogramWindow() {
 
         // Display image
         ImDrawList* drawList = ImGui::GetWindowDrawList();
+        ImVec2 bottomRight = {windowPos.x + dims.x, windowPos.y + dims.y};
         drawList->AddImage(static_cast<ImTextureID>(spectrogramImage->GetID()),
-                           windowPos,
-                           {windowPos.x + dims.x, windowPos.y + dims.y});
+                           windowPos, bottomRight);
+
+        // Display playback head
+        drawList->PushClipRect(windowPos, bottomRight, true);
+        if (spectrogramViewRange.Contains(playPos)) {
+            float x =
+                TimeToX(playPos, windowPos.x, dims.x, spectrogramViewRange);
+            drawList->AddLineV(x, windowPos.y, bottomRight.y,
+                               IM_COL32(255, 255, 255, 255), 1.0f);
+        }
+        if (spectrogramViewRange.Contains(startPos)) {
+            float x =
+                TimeToX(startPos, windowPos.x, dims.x, spectrogramViewRange);
+            drawList->AddLineV(x, windowPos.y, bottomRight.y,
+                               IM_COL32(212, 44, 164, 255), 1.0f);
+        }
+        drawList->PopClipRect();
     }
     ImGui::End();
     ImGui::PopStyleVar();

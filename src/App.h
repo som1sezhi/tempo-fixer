@@ -12,6 +12,7 @@
 #include "Spectrogram.h"
 #include "Utils.h"
 #include "Image.h"
+#include "AudioPlayer.h"
 
 enum class AudioLoadState { Idle, Loading, Ready, Failed };
 
@@ -24,6 +25,8 @@ class App {
 
    private:
     SDL_Window* window = nullptr;
+
+    AudioPlayer player;
 
     std::unique_ptr<AudioClip> audioClip;
     std::unique_ptr<Spectrogram> spectrogram;
@@ -39,6 +42,8 @@ class App {
     bool showDemoWindow = true;
     bool showAnotherWindow = false;
     ImVec4 clearColor = ImVec4(0.45f, 0.55f, 1.00f, 1.00f);
+
+    bool followPlayhead = true;
 
     AudioLoadState audioLoadState = AudioLoadState::Idle;
     // Once finished loading (either successfully or unsuccessfully), this will
