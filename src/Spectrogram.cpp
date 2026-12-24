@@ -169,20 +169,16 @@ void DrawSpectrogram(const Spectrogram& spec, std::uint32_t width,
         [&](std::uint32_t x) noexcept {
             double u = static_cast<double>(x) / width;
             double time = viewRange.Lerp(u);
-            std::size_t col = static_cast<std::size_t>(
-                std::round(std::clamp(spec.TimeToColumn(time), 0.0,
-                                      static_cast<double>(spec.columns - 1))));
+            double col = spec.TimeToColumn(time);
 
             for (std::size_t y = 0; y < height; y++) {
-                std::size_t bin = static_cast<std::size_t>(
-                    std::round(std::clamp(spec.FreqToBin(rowFreqs[y]), 0.0f,
-                                          static_cast<float>(spec.bins - 1))));
+                float bin = spec.FreqToBin(rowFreqs[y]);
 
-                float amp = spec.values[col * spec.bins + bin];
+                float amp = spec.GetValue(col, bin, opts.doBilinear);
                 float dB = 20.0f * std::log10(std::max(1e-7f, amp));
 
                 float t = 0.0f;
-                if (opts.minDb != opts.maxDb) {
+                if (opts.maxDb - opts.minDb != 0.0f) {  // Prevent division by 0
                     t = std::clamp(dB, opts.minDb, opts.maxDb);
                     t = (t - opts.minDb) / (opts.maxDb - opts.minDb);
                 }
@@ -193,4 +189,29 @@ void DrawSpectrogram(const Spectrogram& spec, std::uint32_t width,
                 std::memcpy(out.data() + baseIdx, &color, sizeof(RGBA8Color));
             }
         });
+}
+
+float Spectrogram::GetValue(double column, float bin, bool doBilinear) const {
+    column = std::clamp(column, 0.0, static_cast<double>(columns - 1));
+    bin = std::clamp(bin, 0.0f, static_cast<float>(bins - 1));
+    if (doBilinear) {
+        double colInt;
+        double colFrac = std::modf(column, &colInt);
+        float binInt;
+        float binFrac = std::modf(bin, &binInt);
+        std::size_t col1 = static_cast<std::size_t>(colInt);
+        std::size_t col2 = std::min(col1 + 1, columns - 1);
+        std::size_t bin1 = static_cast<std::size_t>(binInt);
+        std::size_t bin2 =
+            std::min(bin1 + 1, static_cast<std::size_t>(bins - 1));
+        float y1 = std::lerp(values[col1 * bins + bin1],
+                             values[col2 * bins + bin1], colFrac);
+        float y2 = std::lerp(values[col1 * bins + bin2],
+                             values[col2 * bins + bin2], colFrac);
+        return std::lerp(y1, y2, binFrac);
+    } else {
+        std::size_t colIdx = static_cast<std::size_t>(std::round(column));
+        std::size_t binIdx = static_cast<std::size_t>(std::round(bin));
+        return values[colIdx * bins + binIdx];
+    }
 }

@@ -674,6 +674,7 @@ void App::RenderSpectrogramOptionsWindow() {
                                 spectrogramOptions.minDb, FLT_MAX, "%.1f dB",
                                 ImGuiSliderFlags_AlwaysClamp);
     changed |= ImGui::Checkbox("Use log scale", &spectrogramOptions.logScale);
+    changed |= ImGui::Checkbox("Interpolate", &spectrogramOptions.doBilinear);
 
     shouldRedrawSpectrogram |= changed;
 

@@ -31,6 +31,8 @@ struct Spectrogram {
     }
 
     float FreqToBin(float hertz) const { return hertz * fftSize / sampleRate; }
+
+    float GetValue(double column, float bin, bool doBilinear) const;
 };
 
 struct AnalysisOptions {
@@ -58,6 +60,7 @@ struct SpectrogramDisplayOptions {
     float minDb = -80.0f;
     float maxDb = 0.0f;
     bool logScale = true;
+    bool doBilinear = true;
 };
 
 void DrawSpectrogram(const Spectrogram& spec, std::uint32_t width,
