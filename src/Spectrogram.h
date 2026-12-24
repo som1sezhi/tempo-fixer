@@ -33,6 +33,12 @@ struct Spectrogram {
     float FreqToBin(float hertz) const { return hertz * fftSize / sampleRate; }
 };
 
+struct AnalysisOptions {
+    int fftSize = 512;
+    int windowSize = 512;
+    int hopSize = 64;
+};
+
 enum class AnalysisResultStatus { Success, Failure, Cancelled };
 
 struct AnalysisResult {
@@ -42,9 +48,19 @@ struct AnalysisResult {
 };
 
 AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
+                                const AnalysisOptions opts,
                                 std::stop_token stopToken,
                                 ProgressTracker& progress);
 
+struct SpectrogramDisplayOptions {
+    float minFreq = 30.0f;
+    float maxFreq = 20000.0f;
+    float minDb = -80.0f;
+    float maxDb = 0.0f;
+    bool logScale = true;
+};
+
 void DrawSpectrogram(const Spectrogram& spec, std::uint32_t width,
                      std::uint32_t height, const TimeRange& viewRange,
+                     const SpectrogramDisplayOptions opts,
                      std::vector<std::uint8_t>& out);

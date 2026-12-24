@@ -28,6 +28,9 @@ class App {
     std::unique_ptr<AudioClip> audioClip;
     std::unique_ptr<Spectrogram> spectrogram;
 
+    AnalysisOptions analysisOptions;
+    SpectrogramDisplayOptions spectrogramOptions;
+
     std::unique_ptr<Image> spectrogramImage;
     std::vector<std::uint8_t> spectrogramImageData;
     bool shouldRedrawSpectrogram = false;
@@ -55,5 +58,9 @@ class App {
     void OpenFile(const std::string& path);
     void StartAnalysis();
 
+    void StopAudioLoadJob();
+    void StopAnalysisJob();
+
     void RenderSpectrogramWindow();
+    void RenderSpectrogramOptionsWindow();
 };

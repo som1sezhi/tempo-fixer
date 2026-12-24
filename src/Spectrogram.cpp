@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <numeric>
 #include <cstring>
+#include <execution>
+#include <ranges>
 
 #include "Colormap.h"
 
@@ -44,6 +46,7 @@ static std::vector<float> MakeClipMono(const AudioClip& clip) {
 }
 
 AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
+                                const AnalysisOptions opts,
                                 std::stop_token stopToken,
                                 ProgressTracker& progress) {
     size_t numFrames = clip.GetSampleCount();
@@ -51,10 +54,16 @@ AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
         return {AnalysisResultStatus::Failure, nullptr, "Audio clip is empty"};
     }
 
-    constexpr int N = 2048;
-    constexpr int windowSize = 2048;
-    constexpr int hopSize = 512;
-    constexpr int numBins = N / 2 + 1;
+    const int N = opts.fftSize;
+    const int windowSize = opts.windowSize;
+    const int hopSize = opts.hopSize;
+    const std::size_t numBins = N / 2 + 1;
+
+    if (windowSize > N) {
+        return {AnalysisResultStatus::Failure, nullptr,
+                "Window size must not be larger than FFT size"};
+    }
+
     std::unique_ptr<float[], AnalyzeDeleter> in(fftwf_alloc_real(N));
     std::unique_ptr<fftwf_complex[], AnalyzeDeleter> out(
         fftwf_alloc_complex(numBins));
@@ -109,7 +118,7 @@ AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
 
         fftwf_execute(plan.get());
 
-        // Store magnitudes in spectrogram
+        // Store amplitudes in spectrogram
         for (size_t i = 0; i < numBins; i++) {
             float re = out[i][0];
             float im = out[i][1];
@@ -134,37 +143,54 @@ AnalysisResult AnalyzeAudioClip(const AudioClip& clip,
 
 void DrawSpectrogram(const Spectrogram& spec, std::uint32_t width,
                      std::uint32_t height, const TimeRange& viewRange,
+                     const SpectrogramDisplayOptions opts,
                      std::vector<std::uint8_t>& out) {
-    const float minFreq = 30.0f;
-    const float maxFreq =
-        std::min(20000.0f, static_cast<float>(spec.sampleRate) * 0.5f);
-    const float logRatio = maxFreq / minFreq;
+    const float logRatio = opts.maxFreq / opts.minFreq;
 
     out.resize(static_cast<std::size_t>(width) * height * 4);
-    for (std::size_t x = 0; x < width; x++) {
-        for (std::size_t y = 0; y < height; y++) {
-            double u = static_cast<double>(x) / width;
-            float v = static_cast<float>(y) / height;
 
+    // Precompute row frequencies (the pow() may be expensive)
+    std::vector<float> rowFreqs(height);
+    for (std::size_t y = 0; y < height; y++) {
+        float v = static_cast<float>(y) / height;
+        float freq;
+        if (opts.logScale) {
+            freq = opts.minFreq * std::pow(logRatio, 1.0f - v);
+        } else {
+            freq = std::lerp(opts.minFreq, opts.maxFreq, 1.0f - v);
+        }
+        rowFreqs[y] = freq;
+    }
+
+    // TODO: better parallelization strategy?
+    auto colRange = std::views::iota(0u, width);
+    std::for_each(
+        std::execution::par_unseq, colRange.begin(), colRange.end(),
+        [&](std::uint32_t x) noexcept {
+            double u = static_cast<double>(x) / width;
             double time = viewRange.Lerp(u);
             std::size_t col = static_cast<std::size_t>(
                 std::round(std::clamp(spec.TimeToColumn(time), 0.0,
                                       static_cast<double>(spec.columns - 1))));
 
-            float freq = minFreq * std::pow(logRatio, 1.0f - v);
-            std::size_t bin = static_cast<std::size_t>(
-                std::round(std::clamp(spec.FreqToBin(freq), 0.0f,
-                                      static_cast<float>(spec.bins - 1))));
+            for (std::size_t y = 0; y < height; y++) {
+                std::size_t bin = static_cast<std::size_t>(
+                    std::round(std::clamp(spec.FreqToBin(rowFreqs[y]), 0.0f,
+                                          static_cast<float>(spec.bins - 1))));
 
-            float amp = spec.values[col * spec.bins + bin];
-            float dB = 20.0f * std::log10(std::max(1e-7f, amp));
+                float amp = spec.values[col * spec.bins + bin];
+                float dB = 20.0f * std::log10(std::max(1e-7f, amp));
 
-            float t = (std::clamp(dB, -80.0f, 0.0f) / 80.0f) + 1.0f;
+                float t = 0.0f;
+                if (opts.minDb != opts.maxDb) {
+                    t = std::clamp(dB, opts.minDb, opts.maxDb);
+                    t = (t - opts.minDb) / (opts.maxDb - opts.minDb);
+                }
+                std::uint8_t val = std::round(t * 255);
+                RGBA8Color color = GetColorFromLUT(val);
 
-            std::uint8_t val = std::round(t * 255);
-            RGBA8Color color = GetColorFromLUT(val);
-            size_t baseIdx = (y * width + x) * 4;
-            std::memcpy(out.data() + baseIdx, &color, sizeof(RGBA8Color));
-        }
-    }
+                size_t baseIdx = (y * width + x) * 4;
+                std::memcpy(out.data() + baseIdx, &color, sizeof(RGBA8Color));
+            }
+        });
 }

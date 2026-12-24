@@ -22,6 +22,10 @@
         "wavpack"
       ]
     },
-    "tinycolormap"
+    "tinycolormap",
+    {
+      "name": "tbb",
+      "platform": "linux"
+    }
   ]
 }

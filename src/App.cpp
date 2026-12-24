@@ -10,6 +10,8 @@
 #include <optional>
 #include <string>
 #include <format>
+#include <array>
+#include <span>
 
 #include "Logging.h"
 #include "AudioClip.h"
@@ -44,6 +46,36 @@ static std::string GetProgressPercentSuffix(const ProgressTracker& progress) {
         return std::format(" {}%", static_cast<int>(p * 100.0f));
     }
     return "";
+}
+
+static float SamplesToMs(int n, int sampleRate) {
+    return 1000.0f / sampleRate * n;
+}
+
+static std::vector<std::string> SamplesToLabels(std::span<const int> samples,
+                                                int sampleRate) {
+    std::vector<std::string> labels(samples.size());
+    for (std::size_t i = 0; i < samples.size(); i++) {
+        int n = samples[i];
+        if (sampleRate > 0) {
+            labels[i] =
+                std::format("{} ({:.2g} ms)", n, SamplesToMs(n, sampleRate));
+        } else {
+            labels[i] = std::to_string(n);
+        }
+    }
+    return labels;
+}
+
+static bool FFTSizeCombo(const char* comboLabel, int* idx,
+                         std::span<const int> samples, int sampleRate) {
+    std::vector<std::string> itemLabels = SamplesToLabels(samples, sampleRate);
+    static auto labelGetter = [](void* data, int i) -> const char* {
+        auto* labels = static_cast<std::vector<std::string>*>(data);
+        return (*labels)[i].c_str();
+    };
+    return ImGui::Combo(comboLabel, idx, labelGetter, &itemLabels,
+                        itemLabels.size());
 }
 
 App::App(SDL_Window* window) : window(window) {}
@@ -96,7 +128,22 @@ void App::OnFrame() {
         if (result.status == AudioLoadResultStatus::Success) {
             audioLoadState = AudioLoadState::Ready;
             audioClip = std::move(result.clip);
+            // Begin computing the spectrogram
             StartAnalysis();
+
+            // We can set some spectrogram defaults now since these values
+            // only rely on audioClip.
+            // Setting this here instead of after analysis means that
+            // the view position is retained after re-analyzing the same
+            // audio clip.
+            // Reset spectrogram view
+            spectrogramViewRange = {0.0, audioClip->GetDurationSeconds()};
+            // Clamp spectrogram display's max frequency to Nyquist
+            spectrogramOptions.maxFreq =
+                std::min(spectrogramOptions.maxFreq,
+                         static_cast<float>(audioClip->sampleRate) * 0.5f);
+            spectrogramOptions.minFreq = std::min(spectrogramOptions.minFreq,
+                                                  spectrogramOptions.maxFreq);
         } else if (result.status == AudioLoadResultStatus::Failure) {
             audioLoadState = AudioLoadState::Failed;
             audioLoadError = "Error: " + result.error;
@@ -120,7 +167,6 @@ void App::OnFrame() {
         }
         if (result.status == AnalysisResultStatus::Success) {
             spectrogram = std::move(result.spectrogram);
-            spectrogramViewRange = {0.0, audioClip->GetDurationSeconds()};
             shouldRedrawSpectrogram = true;
         } else if (result.status == AnalysisResultStatus::Failure) {
             analysisError = "Error: " + result.error;
@@ -191,6 +237,7 @@ void App::OnFrame() {
     }
 
     RenderSpectrogramWindow();
+    RenderSpectrogramOptionsWindow();
 
     // 1. Show the big demo window (Most of the sample code is in
     // ImGui::ShowDemoWindow()! You can browse its code to learn more about Dear
@@ -262,37 +309,12 @@ void App::OnFrame() {
 }
 
 void App::OpenFile(const std::string& path) {
-    // Cancel old jobs
-    if (audioLoadThread.joinable()) {
-        audioLoadThread.request_stop();
-        audioLoadThread.join();
-    }
-    if (analysisThread.joinable()) {
-        analysisThread.request_stop();
-        analysisThread.join();
-    }
-    // Don't try to load anything in the meantime.
-    // Also, if the old job was cancelled, this clears the old cancelled
-    // load result, so we don't need to handle that case elsewhere.
-    {
-        std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
-        pendingAudioLoadResult.reset();
-    }
-    {
-        std::lock_guard<std::mutex> lock(pendingAnalysisResultMutex);
-        pendingAnalysisResult.reset();
-    }
-    // Clear old data
-    audioClip.reset();
-    audioLoadError.clear();
-    spectrogram.reset();
-    analysisError.clear();
-    // Reset progress
-    audioLoadProgress.SetDone(0);
-    audioLoadProgress.SetTotal(0);
+    // Analysis job should be stopped first since it requies the audio clip
+    // to continue existing
+    StopAnalysisJob();
+    StopAudioLoadJob();
+
     audioLoadState = AudioLoadState::Loading;
-    analysisProgress.SetDone(0);
-    analysisProgress.SetTotal(0);
     // Start new job
     audioLoadThread = std::jthread([this, path](std::stop_token stopToken) {
         AudioLoadResult result;
@@ -310,29 +332,70 @@ void App::OpenFile(const std::string& path) {
     });
 }
 
+void App::StopAudioLoadJob() {
+    // Stop the thread
+    if (audioLoadThread.joinable()) {
+        audioLoadThread.request_stop();
+        audioLoadThread.join();
+    }
+    // The thread will give a cancelled pending result after stopping.
+    // This pending result must be cleared before starting a new job, or else
+    // the main loop can pick up on the stale result and try to join the
+    // new job as a result
+    {
+        std::lock_guard<std::mutex> lock(pendingAudioLoadResultMutex);
+        pendingAudioLoadResult.reset();
+    }
+    audioClip.reset();
+    audioLoadError.clear();
+    audioLoadProgress.SetDone(0);
+    audioLoadProgress.SetTotal(0);
+    audioLoadState = AudioLoadState::Idle;
+}
+
 void App::StartAnalysis() {
-    // These are already reset in OpenFile(), but just in case we'd like to
-    // re-run analysis separately, we reset the analysis-related state
+    StopAnalysisJob();
+
+    // Make copies so they don't change under us during execution
+    const AudioClip* clip = audioClip.get();
+    const AnalysisOptions opts = analysisOptions;
+
+    analysisThread =
+        std::jthread([this, clip, opts](std::stop_token stopToken) {
+            AnalysisResult result;
+            try {
+                result =
+                    AnalyzeAudioClip(*clip, opts, stopToken, analysisProgress);
+            } catch (const std::exception& e) {
+                // Catch OOM
+                result = {AnalysisResultStatus::Failure, nullptr, e.what()};
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(pendingAnalysisResultMutex);
+                pendingAnalysisResult = std::move(result);
+            }
+        });
+}
+
+void App::StopAnalysisJob() {
+    // Stop the thread
+    if (analysisThread.joinable()) {
+        analysisThread.request_stop();
+        analysisThread.join();
+    }
+    // The thread will give a cancelled pending result after stopping.
+    // This pending result must be cleared before starting a new job, or else
+    // the main loop can pick up on the stale result and try to join the
+    // new job as a result
+    {
+        std::lock_guard<std::mutex> lock(pendingAnalysisResultMutex);
+        pendingAnalysisResult.reset();
+    }
     spectrogram.reset();
     analysisError.clear();
     analysisProgress.SetDone(0);
     analysisProgress.SetTotal(0);
-
-    const AudioClip* clip = audioClip.get();
-    analysisThread = std::jthread([this, clip](std::stop_token stopToken) {
-        AnalysisResult result;
-        try {
-            result = AnalyzeAudioClip(*clip, stopToken, analysisProgress);
-        } catch (const std::exception& e) {
-            // Catch OOM
-            result = {AnalysisResultStatus::Failure, nullptr, e.what()};
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(pendingAnalysisResultMutex);
-            pendingAnalysisResult = std::move(result);
-        }
-    });
 }
 
 void App::RenderSpectrogramWindow() {
@@ -401,7 +464,7 @@ void App::RenderSpectrogramWindow() {
         // Re-render spectrogram if dirty
         if (shouldRedrawSpectrogram) {
             DrawSpectrogram(*spectrogram, viewW, viewH, spectrogramViewRange,
-                            spectrogramImageData);
+                            spectrogramOptions, spectrogramImageData);
 
             if (!spectrogramImage) {
                 // Create image if it doens't exist yet
@@ -423,4 +486,55 @@ void App::RenderSpectrogramWindow() {
     }
     ImGui::End();
     ImGui::PopStyleVar();
+}
+
+void App::RenderSpectrogramOptionsWindow() {
+    ImGui::Begin("Spectrogram Options");
+    bool changed = false;
+
+    float freqUpperBound =
+        audioClip ? static_cast<float>(audioClip->sampleRate) * 0.5f : 20000.0f;
+    changed |= ImGui::DragFloat("Min Freq", &spectrogramOptions.minFreq, 3.0f,
+                                1.0f, freqUpperBound, "%.0f Hz",
+                                ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::DragFloat("Max Freq", &spectrogramOptions.maxFreq, 3.0f,
+                                1.0f, freqUpperBound, "%.0f Hz",
+                                ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::DragFloat("Min dB", &spectrogramOptions.minDb, 1.0f,
+                                -FLT_MAX, spectrogramOptions.maxDb, "%.1f dB",
+                                ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::DragFloat("Max dB", &spectrogramOptions.maxDb, 1.0f,
+                                spectrogramOptions.minDb, FLT_MAX, "%.1f dB",
+                                ImGuiSliderFlags_AlwaysClamp);
+    changed |= ImGui::Checkbox("Use log scale", &spectrogramOptions.logScale);
+
+    shouldRedrawSpectrogram |= changed;
+
+    ImGui::SeparatorText("FFT Options");
+
+    if (audioClip) {
+        ImGui::TextWrapped(
+            "You must re-analyze for changes here to take effect.");
+    }
+
+    int sampleRate = audioClip ? audioClip->sampleRate : -1;
+
+    static int fftSizeIdx = 1;
+    constexpr std::array<int, 4> fftSizes = {256, 512, 1024, 2048};
+    if (FFTSizeCombo("FFT Size", &fftSizeIdx, fftSizes, sampleRate)) {
+        analysisOptions.fftSize = fftSizes[fftSizeIdx];
+        // For now, just have fft size and window size be the same
+        analysisOptions.windowSize = fftSizes[fftSizeIdx];
+    }
+    static int hopSizeIdx = 1;
+    constexpr std::array<int, 5> hopSizes = {32, 64, 128, 256, 512};
+    if (FFTSizeCombo("Hop Size", &hopSizeIdx, hopSizes, sampleRate)) {
+        analysisOptions.hopSize = hopSizes[hopSizeIdx];
+    }
+
+    if (audioClip && ImGui::Button("Re-analyze")) {
+        StartAnalysis();
+    }
+
+    ImGui::End();
 }

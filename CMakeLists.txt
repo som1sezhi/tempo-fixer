@@ -29,3 +29,10 @@ target_link_libraries(tempo-fixer PRIVATE
 
 find_path(TINYCOLORMAP_INCLUDE_DIRS "tinycolormap.hpp" REQUIRED)
 target_include_directories(tempo-fixer PRIVATE ${TINYCOLORMAP_INCLUDE_DIRS})
+
+# TBB needed for std::execution::par on gcc
+if(UNIX AND NOT APPLE)
+    find_package(TBB CONFIG REQUIRED)
+    target_link_libraries(tempo-fixer PRIVATE TBB::tbb)
+    # TODO: handle clang?
+endif()
