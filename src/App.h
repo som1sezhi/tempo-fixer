@@ -13,6 +13,7 @@
 #include "Utils.h"
 #include "Image.h"
 #include "AudioPlayer.h"
+#include "TimingData.h"
 
 enum class AudioLoadState { Idle, Loading, Ready, Failed };
 
@@ -30,6 +31,7 @@ class App {
 
     std::unique_ptr<AudioClip> audioClip;
     std::unique_ptr<Spectrogram> spectrogram;
+    TimingData timingData;
 
     AnalysisOptions analysisOptions;
     SpectrogramDisplayOptions spectrogramOptions;
@@ -70,4 +72,5 @@ class App {
 
     void RenderSpectrogramWindow();
     void RenderSpectrogramOptionsWindow();
+    void RenderTempoMapWindow();
 };

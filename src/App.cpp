@@ -12,6 +12,7 @@
 #include <format>
 #include <array>
 #include <span>
+#include <utility>
 
 #include "Logging.h"
 #include "AudioClip.h"
@@ -93,6 +94,12 @@ static float TimeToX(double time, float xStart, float width,
                      const TimeRange& viewRange) {
     double u = viewRange.InvLerp(time);
     return static_cast<float>(u * width) + xStart;
+}
+
+static bool DragDouble(const char* label, double& value, double speed,
+                       double min, double max) {
+    return ImGui::DragScalar(label, ImGuiDataType_Double, &value, speed, &min,
+                             &max, "%5f", ImGuiSliderFlags_AlwaysClamp);
 }
 
 App::App(SDL_Window* window) : window(window) {}
@@ -273,6 +280,7 @@ void App::OnFrame() {
 
     RenderSpectrogramWindow();
     RenderSpectrogramOptionsWindow();
+    RenderTempoMapWindow();
 
     // 1. Show the big demo window (Most of the sample code is in
     // ImGui::ShowDemoWindow()! You can browse its code to learn more about Dear
@@ -405,6 +413,8 @@ void App::OpenFile(const std::string& path) {
     // Clear audio from player first (our AudioClip must outlive the audio in
     // the player)
     player.ClearAudioClip();
+
+    timingData = TimingData();  // Reset
 
     // Analysis job should be stopped first since it requies the audio clip
     // to continue existing
@@ -557,7 +567,8 @@ void App::RenderSpectrogramWindow() {
         }
         // Follow playhead
         if (followPlayhead && player.IsPlaying() &&
-            !dragOngoingOrJustFinished && spectrogramViewRange.end < playPos) {
+            !dragOngoingOrJustFinished &&
+            !spectrogramViewRange.Contains(playPos)) {
             newStart = playPos - 0.125 * newViewSize;
             shouldRedrawSpectrogram = true;
         }
@@ -630,8 +641,8 @@ void App::RenderSpectrogramWindow() {
         drawList->AddImage(static_cast<ImTextureID>(spectrogramImage->GetID()),
                            windowPos, bottomRight);
 
-        // Display playback head
         drawList->PushClipRect(windowPos, bottomRight, true);
+        // Display playback head
         if (spectrogramViewRange.Contains(playPos)) {
             float x =
                 TimeToX(playPos, windowPos.x, dims.x, spectrogramViewRange);
@@ -644,6 +655,37 @@ void App::RenderSpectrogramWindow() {
             drawList->AddLineV(x, windowPos.y, bottomRight.y,
                                IM_COL32(212, 44, 164, 255), 1.0f);
         }
+
+        // Display beat lines
+        double firstBeat, lastBeat;
+        double lineSpacing = 1.0;
+        int numLines;
+        // Figure out a good line spacing that doesn't draw lines too closely
+        while (lineSpacing < 1024.0) {
+            double lBeat = timingData.TimeToBeat(spectrogramViewRange.start);
+            double rBeat = timingData.TimeToBeat(spectrogramViewRange.end);
+            firstBeat = std::ceil(lBeat / lineSpacing) * lineSpacing;
+            lastBeat = std::floor(rBeat / lineSpacing) * lineSpacing;
+            numLines =
+                static_cast<int>((lastBeat - firstBeat) / lineSpacing + 1);
+            if (numLines <= 0) {
+                break;  // No beat lines in view
+            }
+            if (dims.x / static_cast<float>(numLines) > 10.0f) {
+                break;  // Space between lines is above 10px
+            }
+            lineSpacing *= 2.0;
+        }
+        double beat = firstBeat;
+        for (int i = 0; i < numLines; i++) {
+            double t = timingData.BeatToTime(beat);
+            float x = TimeToX(t, windowPos.x, dims.x, spectrogramViewRange);
+            bool isMeasure = std::remainder(beat, 4.0) == 0.0;
+            drawList->AddLineV(x, windowPos.y, bottomRight.y,
+                               IM_COL32(0, 0, 0, isMeasure ? 180 : 90), 1.5f);
+            beat += lineSpacing;
+        }
+
         drawList->PopClipRect();
     }
     ImGui::End();
@@ -702,6 +744,136 @@ void App::RenderSpectrogramOptionsWindow() {
 
     if (audioClip && ImGui::Button("Re-analyze")) {
         StartAnalysis();
+    }
+
+    ImGui::End();
+}
+
+void App::RenderTempoMapWindow() {
+    ImGui::Begin("Tempo Map");
+
+    if (!audioClip) {
+        ImGui::Text("No file loaded");
+        ImGui::End();
+        return;
+    }
+
+    double offset = timingData.GetOffset();
+    if (DragDouble("Offset", offset, 0.001, -1e6, 1e6)) {
+        timingData.SetOffset(offset);
+    }
+
+    const float rightButtonSize = ImGui::GetFrameHeight();
+    if (ImGui::BeginTable("BPMChanges", 3)) {
+        std::vector<std::pair<double, double>> additions;
+        std::vector<double> deletions;
+
+        ImGui::TableSetupColumn("Beat", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("BPM", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed,
+                                rightButtonSize);
+
+        ImGui::TableNextColumn();
+        ImGui::Text("Beat");
+        ImGui::TableNextColumn();
+        ImGui::Text("BPM");
+        ImGui::TableNextColumn();
+
+        auto& bpmChanges = timingData.GetBPMChanges();
+        for (std::size_t i = 0; i < bpmChanges.size(); i++) {
+            const BPMChange& bpmChange = bpmChanges[i];
+
+            ImGui::PushID(static_cast<int>(i));
+            bool changed = false;
+
+            double beat = bpmChange.beat;
+            ImGui::TableNextColumn();
+            ImGui::BeginDisabled(beat == 0.0);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            double beatMin = i == 0 ? 0.0 : bpmChanges[i - 1].beat + 1e-3;
+            double beatMax = i == bpmChanges.size() - 1
+                                 ? 1e9
+                                 : bpmChanges[i + 1].beat - 1e-3;
+            // Edge case: it's possible to add a BPM change between two
+            // BPM changes that are less tha 0.002 beats apart, which would
+            // cause the above bounds to invert. Handle by just freezing at
+            // the current beat
+            if (i > 0 && i < bpmChanges.size() - 1 &&
+                bpmChanges[i + 1].beat - bpmChanges[i - 1].beat <= 2e-3) {
+                beatMin = beatMax = bpmChange.beat;
+            }
+            if (DragDouble("##Beat", beat, 0.1, beatMin, beatMax)) {
+                changed = true;
+            }
+            ImGui::EndDisabled();
+
+            double bpm = bpmChange.bpm;
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (DragDouble("##BPM", bpm, 0.1, 0.1, 1e6)) {
+                changed = true;
+            }
+
+            ImGui::TableNextColumn();
+            bool shouldDelete = false;
+            if (i > 0) {
+                ImGui::PushStyleColor(ImGuiCol_Button,
+                                      (ImVec4)ImColor::HSV(0.0f, 0.6f, 0.6f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                                      (ImVec4)ImColor::HSV(0.0f, 0.7f, 0.7f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                                      (ImVec4)ImColor::HSV(0.0f, 0.8f, 0.8f));
+                if (ImGui::Button("X", {rightButtonSize, rightButtonSize})) {
+                    shouldDelete = true;
+                }
+                ImGui::PopStyleColor(3);
+            }
+
+            ImGui::PopID();
+
+            if (shouldDelete) {
+                deletions.push_back(bpmChange.beat);
+            } else if (changed) {
+                additions.emplace_back(beat, bpm);
+                if (beat != bpmChange.beat) {
+                    deletions.push_back(bpmChange.beat);
+                }
+            }
+        }
+
+        ImGui::TableNextColumn();
+        ImGui::Text("Add New");
+        ImGui::TableNextColumn();
+        ImGui::TableNextColumn();
+
+        static double newBeat = 64.0;
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        DragDouble("##AddBeat", newBeat, 0.1, 0.0, 1e6);
+        static double newBPM = 120.0;
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        DragDouble("##AddBPM", newBPM, 0.1, 0.1, 1e6);
+        ImGui::TableNextColumn();
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              (ImVec4)ImColor::HSV(0.33f, 0.6f, 0.6f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                              (ImVec4)ImColor::HSV(0.33f, 0.7f, 0.7f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,
+                              (ImVec4)ImColor::HSV(0.33f, 0.8f, 0.8f));
+        if (ImGui::Button("+", {rightButtonSize, rightButtonSize})) {
+            additions.emplace_back(newBeat, newBPM);
+        }
+        ImGui::PopStyleColor(3);
+
+        ImGui::EndTable();
+
+        for (double beat : deletions) {
+            timingData.RemoveBPMChange(beat);
+        }
+        for (auto [beat, bpm] : additions) {
+            timingData.AddOrReplaceBPMChange(beat, bpm);
+        }
     }
 
     ImGui::End();

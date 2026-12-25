@@ -7,4 +7,5 @@ target_sources(tempo-fixer PRIVATE
     Spectrogram.cpp
     Image.cpp
     Colormap.cpp
+    TimingData.cpp
 )
